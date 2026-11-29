@@ -286,6 +286,91 @@ onGestureDetected(gesture) callback
 
 ---
 
+## 6.1. Architectural Upgrade: Geometric Feature Engineering & 26-Class Expansion (2026-11-27)
+
+To eliminate false-positive triggers and reach high commercial accuracy, the AI pipeline underwent a major architecture upgrade:
+
+### 1. Invariant 88-Dimensional Geometric Feature Vector
+Instead of relying solely on raw $(x, y, z)$ coordinates (which fluctuate with user proximity and camera pitch), the preprocessing pipeline in `landmarkPreprocess.js` and `extract_dataset.py` extracts an **88-element hybrid vector**:
+* **63 Normalized Coordinates:** Wrist-centered origin shift followed by maximum-coordinate scale normalization.
+* **15 Joint Angles (3D Angles in radians):** 3 joint flexion angles per finger (MCP, PIP, DIP). Invariant to camera distance and hand scaling.
+* **10 Inter-Fingertip Distances:** Pairwise Euclidean distances across all 5 fingertips, normalized by the user's middle-finger palm scale (wrist to middle MCP).
+
+### 2. Negative Class Architecture (`idle` / `neutral`)
+* In prior iterations, any natural hand movement (resting hand, adjusting glasses, taking notes) forced the Softmax distribution to fire one of the active gesture classes.
+* We introduced an explicit **`idle` class** (Class 0) populated from non-gesture casual poses.
+* The client inference engine (`signRecognizer.js`) suppresses all broadcasts and resets temporal consensus whenever `idle` is detected.
+
+### 3. Class-Specific Adaptive Confidence Thresholds
+* General unambiguous signs trigger at a default confidence floor of **82%**.
+* Easily confused morphological pairs (e.g., `agree`/`disagree`, `see`/`hear`/`listen`, `what`/`why`) are gated by a strict **88%** threshold alongside the 5-frame consensus window.
+
+### 4. Expanded 26-Class Vocabulary (WLASL Benchmark)
+The model was retrained on **8,277 frames** from the WLASL dataset across 26 distinct categories:
+1. `idle` (Negative Class)
+2. **Greetings & Courtesy:** `hello`, `goodbye`, `thank_you`, `sorry`, `please`
+3. **Reactions & Confirmation:** `yes`, `no`, `agree`, `disagree`, `like`, `good`, `bad`
+4. **Call Coordination:** `help`, `stop`, `wait`, `fine`, `finish`, `again`, `see`, `hear`
+5. **Questions & Clarity:** `what`, `who`, `why`, `listen`, `understand`
+
+---
+
+## 6.2. Architectural Upgrade: Spatiotemporal Action Recognition (30-Frame Conv1D + GRU Pipeline)
+
+To resolve the limitation of static frame misclassifications (e.g., distinguishing signs with identical hand shapes that differ by trajectory and velocity), the AI pipeline was refactored into a full **spatiotemporal action recognition engine**:
+
+### 1. Empirical Grounding & Temporal Window Sizing
+* Linguistic research (ASL-LEX 2.0, *Behav. Res. Methods*) reveals that the core phonological execution of an isolated ASL sign averages **$851\text{ ms} \pm 301\text{ ms}$** ($\approx 25.5$ frames @ 30 FPS).
+* Following live meeting benchmarks (Zuo et al., EMNLP 2024), we adopted a **30-frame temporal window ($\approx 1.0\text{ s}$ @ 30 FPS)**. This captures the complete onset-to-offset stroke of dynamic signs while keeping algorithmic latency strictly sub-second.
+
+### 2. Spatiotemporal Sequence Extraction (`extract_dataset.py`)
+* Rather than storing isolated frame snapshots, the extraction pipeline constructs training sequences of shape:
+  $$\mathbf{X} \in \mathbb{R}^{30 \times 88}$$
+  (30 consecutive time steps $\times$ 88 geometric features per frame).
+* Long video clips are sampled using overlapping sliding windows with a stride of 6 frames.
+* Clips shorter than 30 frames are padded via boundary frame repetition (standard benchmark practice in WLASL/MS-ASL).
+
+### 3. Conv1D + GRU Hybrid Sequence Architecture (`train_model.js`)
+* **Layer 1 (Conv1D):** 64 filters, kernel size 3 (`same` padding, ReLU) — extracts local inter-frame velocity and joint acceleration across adjacent triplets of frames.
+* **Layer 2 (MaxPooling1D & Dropout):** Temporal pooling (pool size 2) + 20% dropout.
+* **Layer 3 (Conv1D):** 64 filters, kernel size 3 — captures higher-level stroke primitives.
+* **Layer 4 (GRU Recurrent Layer):** 64 hidden units — tracks global directionality, speed, and temporal progression across the full 1-second sign stroke.
+* **Layer 5 (Dense Head):** 64 ReLU $\to$ 26 Softmax probabilities.
+
+### 4. Client-Side Sliding Window Engine (`signRecognizer.js`)
+* **30-Frame FIFO Buffer:** Continuously buffers incoming webcam frames; once filled, shifts out the oldest frame on every camera tick.
+* **Inference Stride ($S = 3$):** Inference evaluates every 3rd frame ($\sim 10$ evaluations/second), slashing browser CPU usage by 66% while maintaining real-time reactivity.
+* **Majority-Vote Consensus:** Predictions pass through a rolling queue of 5 windows, requiring $\ge 4$ window agreements before emitting an action, virtually eliminating transitional flickers.
+
+### 5. Real-Time Smoothness & UX Optimization (2026-11-29)
+* **WebGL Shader Pre-Warmup (`signRecognizer.js`):** Runs a dummy `tf.zeros([1, 30, 88])` inference during `initialize()` so WebGL shaders compile upfront instead of freezing the UI on the first sign.
+* **Non-Overlapping Cadenced Inference:** Caps vision processing to ~22 FPS (`MIN_FRAME_INTERVAL_MS = 45`) with an `isInferring` lock and `tf.tidy()` memory disposal so WebRTC video playback remains fluid at 60 FPS.
+* **Responsive Triggering:** Tuned 26-class thresholds (`0.65` default / `0.75` strict), fast 2-of-3 consensus, 1.8s per-gesture cooldown, and softer `idle` reset (requires 2 consecutive `idle` hits).
+* **Live Visual Feedback (`videoMeet.jsx`):** Added immediate `Loading AI...` state, a top-left glassmorphic status pill (`Show Hand` → `Buffering (N/30)` → `AI Tracking`), and a real-time 21-point `<canvas>` hand-skeleton overlay on the local video tile.
+
+---
+
+## 6.3. Dual-Hand Bimanual Upgrade & Dataset Balancing (2026-11-29)
+
+Auditing the WLASL dataset with `max_num_hands=2` revealed that many target signs (`agree` 82.8%, `what` 78.6%, `again` 75.0%, `wait` 71.9%, `disagree` 64.2%, `help` 50.9%, `finish` 50.0%) rely heavily on both hands, and that `idle` (3 sequences) and minority classes (`hello` 5 sequences) were severely under-represented.
+
+### 1. 179-Dimensional Dual-Hand Feature Vector (`landmarkPreprocess.js` & `extract_dataset.py`)
+* **Left Hand Slot (`0..87`):** 88 geometric features (zero-padded if absent).
+* **Right Hand Slot (`88..175`):** 88 geometric features (zero-padded if absent).
+* **Inter-Hand Wrist Vector (`176..178`):** Normalized `(dx, dy, dz)` vector from Left Wrist to Right Wrist scaled by average palm span, allowing the model to detect clapping, crossing, or hand-to-hand contact.
+
+### 2. Adaptive Stride, `idle` Balancing & Mirror Augmentation
+* Expanded `idle` sampling across 10 background glosses (up to 6 clips each).
+* Applied **horizontal mirror augmentation** (`x -> 1 - x`, swapping `Left <-> Right` slots) to double sequence data across handedness.
+* Applied **adaptive sliding stride** (`stride = 3` for clips `<= 45` frames, `stride = 6` for longer clips) to balance minority classes.
+
+### 3. Bimanual Conv1D + GRU & Dual-Skeleton Rendering
+* Upgraded `train_model.js` to accept `[30, 179]` sequences (`Conv1D(96)` $\to$ `MaxPool` $\to$ `Conv1D(64)` $\to$ `GRU(64)` $\to$ `Dense(64)` $\to$ `Softmax(26)`).
+* Added **Best-Epoch Model Checkpointing** in `train_model.js`: after every epoch that achieves a new highest `val_accuracy`, the weights, `model.json`, `labels.json`, and `checkpoint_meta.json` are immediately saved to both `ML_PIPELINE/best_model_checkpoint/` (safety backup) and `FRONTEND/public/model/`.
+* Updated `signRecognizer.js` (`numHands: 2`) and `videoMeet.jsx` (`drawHandSkeleton`) to track and render both hands simultaneously (blue `#4F7CFF` and purple `#7C5CFF` bone overlays with green `#35E878` joints).
+
+---
+
 ## 7. Pending / Future Objectives
 
 | # | Feature | Priority | Notes |

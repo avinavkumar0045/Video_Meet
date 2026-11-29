@@ -1,30 +1,68 @@
-/* This class completely isolates the AI logic. It initializes MediaPipe and TensorFlow, runs predictions on the video stream, and applies temporal smoothing. */
+/* This class isolates the client-side AI logic using a 30-frame spatiotemporal sliding window (FIFO buffer) with Conv1D + GRU inference, WebGL warmup, cadenced throttling, and live status/landmark callbacks. */
 import * as tf from "@tensorflow/tfjs";
 import { FilesetResolver, HandLandmarker } from "@mediapipe/tasks-vision";
-import { preprocessLandmarks } from "./landmarkPreprocess.js";
+import { preprocessTwoHands } from "./landmarkPreprocess.js";
 
 export class SignRecognizer {
-    constructor(onGestureDetected) {
+    constructor(onGestureDetected, options = {}) {
         this.onGestureDetected = onGestureDetected; // Callback to update React UI
+        this.onStatusChange = options.onStatusChange || null;
+        this.onLandmarks = options.onLandmarks || null;
+
         this.model = null;
         this.handLandmarker = null;
         this.isPredicting = false;
+        this.isInferring = false;
         this.lastVideoTime = -1;
-        
-        // Configuration
-        this.labels = ['hello', 'yes', 'no', 'thank_you', 'help', 'stop', 'okay', 'sorry'];
-        this.CONFIDENCE_THRESHOLD = 0.85; 
-        
-        // Temporal Smoothing (Debouncing)
-        this.gestureHistory = []; 
+        this.lastProcessTimestamp = 0;
+        this.MIN_FRAME_INTERVAL_MS = 45; // Cap vision processing to ~22 FPS so WebRTC video stays at 60 FPS
+
+        // 26 Classes: 1 Idle class + 25 sign gestures
+        this.labels = [
+            "idle",
+            "hello", "goodbye", "thank_you", "sorry", "please",
+            "yes", "no", "agree", "disagree", "like", "good", "bad",
+            "help", "stop", "wait", "fine", "finish", "again", "see", "hear",
+            "what", "who", "why", "listen", "understand"
+        ];
+
+        // Temporal Sequence Buffer Configuration
+        this.SEQUENCE_LENGTH = 30; // 30 frames ~= 1.0–1.3s
+        this.frameBuffer = [];     // FIFO queue of [30, 88] features
+        this.inferenceStride = 2;  // Evaluate every 2nd processed frame (~10-11 evals/sec)
+        this.frameCounter = 0;
+
+        // Realistic 26-Class Confidence Thresholds & Responsive Smoothing
+        this.CONFIDENCE_FLOOR = 0.65;
+        this.STRICT_FLOOR = 0.75;
+        this.strictClasses = new Set(["agree", "disagree", "see", "hear", "listen", "what", "why"]);
+
+        this.majorityVoteQueue = []; // Rolling consensus queue (size = 3)
+        this.consecutiveIdleCount = 0;
         this.currentGesture = null;
+        this.lastEmitTime = 0;
+        this.COOLDOWN_MS = 1800;
+    }
+
+    emitStatus(status) {
+        if (this.onStatusChange) {
+            this.onStatusChange(status);
+        }
     }
 
     async initialize() {
-        console.log("Loading TensorFlow Model...");
+        console.log("Loading TensorFlow Spatiotemporal Model...");
         this.model = await tf.loadLayersModel('/model/model.json');
 
-        console.log("Loading MediaPipe HandLandmarker...");
+        // Pre-compile WebGL shaders so the first live hand raise has zero UI freeze
+        const warmupOut = tf.tidy(() => {
+            const dummy = tf.zeros([1, this.SEQUENCE_LENGTH, 179]);
+            return this.model.predict(dummy);
+        });
+        await warmupOut.data();
+        warmupOut.dispose();
+
+        console.log("Loading MediaPipe HandLandmarker (2 Hands)...");
         const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm");
         this.handLandmarker = await HandLandmarker.createFromOptions(vision, {
             baseOptions: {
@@ -32,10 +70,10 @@ export class SignRecognizer {
                 delegate: "GPU"
             },
             runningMode: "VIDEO",
-            numHands: 1
+            numHands: 2
         });
-        
-        console.log("AI Subsystem Ready.");
+
+        console.log("AI Subsystem Ready (pre-warmed 30-frame Dual-Hand Conv1D+GRU).");
     }
 
     start(videoElement) {
@@ -44,67 +82,144 @@ export class SignRecognizer {
             return;
         }
         this.isPredicting = true;
-        this.gestureHistory = [];
+        this.isInferring = false;
+        this.frameBuffer = [];
+        this.majorityVoteQueue = [];
+        this.consecutiveIdleCount = 0;
+        this.currentGesture = null;
+        this.lastVideoTime = -1;
+        this.emitStatus({ state: "no-hand", bufferProgress: 0 });
         this.predictLoop(videoElement);
     }
 
     stop() {
         this.isPredicting = false;
+        this.isInferring = false;
+        this.frameBuffer = [];
+        this.majorityVoteQueue = [];
+        this.consecutiveIdleCount = 0;
         this.currentGesture = null;
-        this.gestureHistory = [];
+        if (this.onLandmarks) this.onLandmarks(null);
+        this.emitStatus({ state: "off", bufferProgress: 0 });
     }
 
     async predictLoop(videoElement) {
         if (!this.isPredicting) return;
 
-        // Only process if the video frame has updated
-        if (videoElement.currentTime !== this.lastVideoTime && videoElement.readyState >= 2) {
+        const now = performance.now();
+        const dueForFrame = now - this.lastProcessTimestamp >= this.MIN_FRAME_INTERVAL_MS;
+
+        // Process only when new video frame is ready and cadence interval has elapsed
+        if (
+            dueForFrame &&
+            videoElement &&
+            videoElement.currentTime !== this.lastVideoTime &&
+            videoElement.readyState >= 2
+        ) {
+            this.lastProcessTimestamp = now;
             this.lastVideoTime = videoElement.currentTime;
-            
-            const results = this.handLandmarker.detectForVideo(videoElement, performance.now());
-            
+            this.frameCounter++;
+
+            const results = this.handLandmarker.detectForVideo(videoElement, now);
+
             if (results.landmarks && results.landmarks.length > 0) {
-                const features = preprocessLandmarks(results.landmarks[0]);
-                
-                // --- TensorFlow.js Inference ---
-                const inputTensor = tf.tensor2d([features]);
-                const prediction = this.model.predict(inputTensor);
-                const scores = await prediction.data();
-                
-                // Cleanup WebGL memory
-                inputTensor.dispose();
-                prediction.dispose();
+                if (this.onLandmarks) this.onLandmarks(results.landmarks);
 
-                // Find highest probability
-                const maxScore = Math.max(...scores);
-                const maxIndex = scores.indexOf(maxScore);
+                const features = preprocessTwoHands(results.landmarks, results.handednesses);
 
-                // --- Temporal Smoothing ---
-                if (maxScore > this.CONFIDENCE_THRESHOLD) {
-                    const detected = this.labels[maxIndex];
-                    this.gestureHistory.push(detected);
-                    
-                    // Keep history to last 5 frames
-                    if (this.gestureHistory.length > 5) {
-                        this.gestureHistory.shift();
+                if (features && features.length === 179) {
+                    this.frameBuffer.push(features);
+                    if (this.frameBuffer.length > this.SEQUENCE_LENGTH) {
+                        this.frameBuffer.shift();
                     }
 
-                    // Check if stable (all 5 frames are exactly the same gesture)
-                    if (this.gestureHistory.length === 5 && this.gestureHistory.every(g => g === detected)) {
-                        if (this.currentGesture !== detected) {
-                            this.currentGesture = detected;
-                            this.onGestureDetected(detected); // Send to React
+                    const bufferLen = this.frameBuffer.length;
+                    if (bufferLen < this.SEQUENCE_LENGTH) {
+                        this.emitStatus({
+                            state: "buffering",
+                            bufferProgress: Math.round((bufferLen / this.SEQUENCE_LENGTH) * 100),
+                            frames: bufferLen
+                        });
+                    } else {
+                        this.emitStatus({ state: "tracking", bufferProgress: 100 });
+                    }
+
+                    // Run non-overlapping sequence inference every 'inferenceStride' frames
+                    if (
+                        bufferLen === this.SEQUENCE_LENGTH &&
+                        this.frameCounter % this.inferenceStride === 0 &&
+                        !this.isInferring
+                    ) {
+                        this.isInferring = true;
+                        try {
+                            const prediction = tf.tidy(() => {
+                                const inputTensor = tf.tensor3d([this.frameBuffer]);
+                                return this.model.predict(inputTensor);
+                            });
+                            const scores = await prediction.data();
+                            prediction.dispose();
+
+                            let maxScore = -1;
+                            let maxIndex = 0;
+                            for (let i = 0; i < scores.length; i++) {
+                                if (scores[i] > maxScore) {
+                                    maxScore = scores[i];
+                                    maxIndex = i;
+                                }
+                            }
+
+                            const detected = this.labels[maxIndex];
+                            const threshold = this.strictClasses.has(detected)
+                                ? this.STRICT_FLOOR
+                                : this.CONFIDENCE_FLOOR;
+
+                            if (detected !== "idle" && maxScore >= threshold) {
+                                this.consecutiveIdleCount = 0;
+                                this.majorityVoteQueue.push(detected);
+                                if (this.majorityVoteQueue.length > 3) {
+                                    this.majorityVoteQueue.shift();
+                                }
+
+                                // Fast 2-of-3 consensus
+                                const matchCount = this.majorityVoteQueue.filter(g => g === detected).length;
+                                if (matchCount >= 2) {
+                                    const currentTime = performance.now();
+                                    const isNewGesture = this.currentGesture !== detected;
+                                    const cooldownPassed = currentTime - this.lastEmitTime >= this.COOLDOWN_MS;
+
+                                    if (isNewGesture || cooldownPassed) {
+                                        this.currentGesture = detected;
+                                        this.lastEmitTime = currentTime;
+                                        this.onGestureDetected(detected);
+                                    }
+                                }
+                            } else if (detected === "idle") {
+                                this.consecutiveIdleCount++;
+                                // Only reset consensus if idle persists for 2+ evaluations (avoids single-frame blip drops)
+                                if (this.consecutiveIdleCount >= 2) {
+                                    this.majorityVoteQueue = [];
+                                    this.currentGesture = null;
+                                }
+                            }
+                        } finally {
+                            this.isInferring = false;
                         }
                     }
-                } else {
-                    this.gestureHistory = []; // Reset if hand is blurry/unrecognized
                 }
             } else {
-                this.gestureHistory = []; // Reset if no hand is detected
+                if (this.onLandmarks) this.onLandmarks(null);
+                if (this.frameBuffer.length > 0) {
+                    this.frameBuffer.shift();
+                }
+                this.majorityVoteQueue = [];
+                this.consecutiveIdleCount = 0;
+                this.currentGesture = null;
+                this.emitStatus({ state: "no-hand", bufferProgress: 0 });
             }
         }
-        
-        // Loop again on the next animation frame
-        window.requestAnimationFrame(() => this.predictLoop(videoElement));
+
+        if (this.isPredicting) {
+            requestAnimationFrame(() => this.predictLoop(videoElement));
+        }
     }
 }
