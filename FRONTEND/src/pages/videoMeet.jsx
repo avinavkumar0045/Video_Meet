@@ -65,8 +65,11 @@ export default function VideoMeetComponent() {
 
     /* AI Sign Language Feature state */
     let [aiEnabled, setAiEnabled] = useState(false);
+    let [aiLoading, setAiLoading] = useState(false);
+    let [aiStatus, setAiStatus] = useState({ state: "off", bufferProgress: 0 });
     let [detectedGesture, setDetectedGesture] = useState("");
     const recognizerRef = useRef(null);
+    const skeletonCanvasRef = useRef(null);
 
     const videoRef  = useRef([]);
 
@@ -454,25 +457,84 @@ export default function VideoMeetComponent() {
         setMessage("");
     }
 
+    /* Lightweight 2D canvas renderer for MediaPipe 21-point hand skeletons (supports 1 or 2 hands) */
+    const drawHandSkeleton = (handsList) => {
+        const canvas = skeletonCanvasRef.current;
+        if (!canvas) return;
+        const ctx = canvas.getContext("2d");
+        const videoEl = localVideoRef.current;
+        if (videoEl && videoEl.videoWidth && videoEl.videoHeight) {
+            if (canvas.width !== videoEl.videoWidth || canvas.height !== videoEl.videoHeight) {
+                canvas.width = videoEl.videoWidth;
+                canvas.height = videoEl.videoHeight;
+            }
+        }
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        if (!handsList || handsList.length === 0) return;
+
+        const connections = [
+            [0,1],[1,2],[2,3],[3,4],
+            [0,5],[5,6],[6,7],[7,8],
+            [5,9],[9,10],[10,11],[11,12],
+            [9,13],[13,14],[14,15],[15,16],
+            [13,17],[17,18],[18,19],[19,20],[0,17]
+        ];
+
+        handsList.forEach((landmarks, handIdx) => {
+            ctx.strokeStyle = handIdx === 0 ? "rgba(79, 124, 255, 0.85)" : "rgba(124, 92, 255, 0.85)";
+            ctx.lineWidth = 2.5;
+            connections.forEach(([i, j]) => {
+                const p1 = landmarks[i];
+                const p2 = landmarks[j];
+                ctx.beginPath();
+                ctx.moveTo(p1.x * canvas.width, p1.y * canvas.height);
+                ctx.lineTo(p2.x * canvas.width, p2.y * canvas.height);
+                ctx.stroke();
+            });
+
+            ctx.fillStyle = "#35E878";
+            landmarks.forEach((pt) => {
+                ctx.beginPath();
+                ctx.arc(pt.x * canvas.width, pt.y * canvas.height, 4, 0, Math.PI * 2);
+                ctx.fill();
+            });
+        });
+    };
+
     /* AI Sign Language Toggle: initializes SignRecognizer on first use, starts/stops prediction loop */
     let handleAiToggle = async () => {
+        if (aiLoading) return;
         if (!aiEnabled) {
-            if (!recognizerRef.current) {
-                recognizerRef.current = new SignRecognizer((gesture) => {
-                    setDetectedGesture(gesture);
-                    // Auto-clear the overlay after 3 seconds
-                    if (window.gestureTimeout) clearTimeout(window.gestureTimeout);
-                    window.gestureTimeout = setTimeout(() => setDetectedGesture(""), 3000);
-                    // Broadcast to the meeting chat as an AI sign message
-                    socketRef.current.emit("chat-message", `[AI Sign]: ${gesture.toUpperCase()}`, username);
-                });
-                await recognizerRef.current.initialize();
+            setAiLoading(true);
+            try {
+                if (!recognizerRef.current) {
+                    recognizerRef.current = new SignRecognizer(
+                        (gesture) => {
+                            setDetectedGesture(gesture);
+                            if (window.gestureTimeout) clearTimeout(window.gestureTimeout);
+                            window.gestureTimeout = setTimeout(() => setDetectedGesture(""), 3000);
+                            socketRef.current.emit("chat-message", `[AI Sign]: ${gesture.toUpperCase()}`, username);
+                        },
+                        {
+                            onStatusChange: (status) => setAiStatus(status),
+                            onLandmarks: (landmarks) => drawHandSkeleton(landmarks)
+                        }
+                    );
+                    await recognizerRef.current.initialize();
+                }
+                recognizerRef.current.start(localVideoRef.current);
+                setAiEnabled(true);
+            } catch (err) {
+                console.error("Failed to initialize AI SignRecognizer:", err);
+                setAiStatus({ state: "off", bufferProgress: 0 });
+            } finally {
+                setAiLoading(false);
             }
-            recognizerRef.current.start(localVideoRef.current);
-            setAiEnabled(true);
         } else {
             if (recognizerRef.current) recognizerRef.current.stop();
+            drawHandSkeleton(null);
             setAiEnabled(false);
+            setAiStatus({ state: "off", bufferProgress: 0 });
             setDetectedGesture("");
         }
     };
@@ -588,7 +650,12 @@ export default function VideoMeetComponent() {
                         <IconButton  onClick={handleAudio} style={{ color: "white"}}>
                             {(audio === true)? <MicIcon/> : <MicOffIcon/>}
                         </IconButton>
-                        <IconButton onClick={handleAiToggle} style={{ color: aiEnabled ? "#4caf50" : "white"}} title="Toggle Sign Language AI">
+                        <IconButton
+                            onClick={handleAiToggle}
+                            disabled={aiLoading}
+                            style={{ color: aiEnabled ? "#35E878" : aiLoading ? "#60A5FA" : "white" }}
+                            title={aiLoading ? "Loading AI Model..." : "Toggle Sign Language AI"}
+                        >
                             <PanToolIcon />
                         </IconButton>
 
@@ -609,8 +676,21 @@ export default function VideoMeetComponent() {
                         
                         <div className={styles.videoWrapper}>
                             <video ref={localVideoRef} autoPlay muted></video>
+                            <canvas ref={skeletonCanvasRef} className={styles.skeletonCanvas}></canvas>
+                            {(aiLoading || aiEnabled) && (
+                                <div className={styles.aiStatusPill}>
+                                    <span className={`${styles.aiStatusDot} ${aiStatus.state === "tracking" ? styles.aiDotActive : aiStatus.state === "buffering" ? styles.aiDotBuffering : ""}`}></span>
+                                    {aiLoading
+                                        ? "Loading AI..."
+                                        : aiStatus.state === "buffering"
+                                            ? `Buffering (${aiStatus.frames || 0}/30)`
+                                            : aiStatus.state === "tracking"
+                                                ? "AI Tracking"
+                                                : "Show Hand"}
+                                </div>
+                            )}
                             <div className={styles.nameOverlay}>{username} (You)</div>
-                            {detectedGesture && <div className={styles.aiOverlay}>{detectedGesture.toUpperCase()}</div>}
+                            {detectedGesture && <div className={styles.aiOverlay}>{detectedGesture.replace("_", " ").toUpperCase()}</div>}
                             {!video && <div className={styles.cameraOffOverlay}><VideocamOffRoundedIcon /></div>}
                         </div>
 

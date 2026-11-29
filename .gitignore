@@ -16,3 +16,9 @@ coverage/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+
+# ML Datasets & Large Checkpoints (exceeds GitHub 100MB limit)
+ML_PIPELINE/dataset_cache/
+ML_PIPELINE/raw_videos/
+ML_PIPELINE/gesture_dataset.json
+ML_PIPELINE/best_model_checkpoint/
