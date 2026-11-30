@@ -1,0 +1,7 @@
+{
+  "bestEpoch": 58,
+  "bestValAccuracy": 98.14,
+  "trainAccuracy": 98.69,
+  "valLoss": 0.1139,
+  "savedAt": "2026-11-30T03:22:30.505040+00:00"
+}

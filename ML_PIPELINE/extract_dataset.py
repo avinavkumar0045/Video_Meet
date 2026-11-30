@@ -13,24 +13,36 @@ OUTPUT_FILE = "ML_PIPELINE/gesture_dataset.json"
 # Sequence parameters (30 frames ~= 1.0-1.2s)
 SEQUENCE_LENGTH = 30
 
-# Target gestures (25 sign classes)
+# Target gestures (55 conversational & sentence-building sign classes)
 TARGET_GESTURES = [
     "hello", "goodbye", "thank you", "sorry", "please",
     "yes", "no", "agree", "disagree", "like", "good", "bad",
     "help", "stop", "wait", "fine", "finish", "again", "see", "hear",
-    "what", "who", "why", "listen", "understand"
+    "what", "who", "why", "listen", "understand",
+    "i", "you", "we", "they", "name", "friend",
+    "want", "need", "know", "think", "learn", "work", "talk", "ask", "tell",
+    "meet", "go", "come", "give",
+    "today", "tomorrow", "later", "before", "after", "more",
+    "where", "when", "how", "can", "not"
 ]
 
 # Non-gesture background words for balanced 'idle' negative class
 IDLE_SOURCE_WORDS = [
-    "chair", "table", "computer", "walk", "clothes", "now", "candy", "book", "drink", "before"
+    "chair", "table", "computer", "walk", "clothes", "now", "candy", "book", "drink"
 ]
 
-# Initialize MediaPipe Hands with DUAL-HAND tracking
+# Initialize MediaPipe Hands (DUAL-HAND) + Pose (Lite) for Face/Ear/Mouth anchors
 mp_hands = mp.solutions.hands
 hands = mp_hands.Hands(
     static_image_mode=False,
     max_num_hands=2,
+    min_detection_confidence=0.5,
+    min_tracking_confidence=0.5
+)
+mp_pose = mp.solutions.pose
+pose = mp_pose.Pose(
+    static_image_mode=False,
+    model_complexity=0,
     min_detection_confidence=0.5,
     min_tracking_confidence=0.5
 )
@@ -100,13 +112,13 @@ def preprocess_single_hand(landmarks_dicts):
 
     return features
 
-def extract_two_hands_vector(hand_landmarks_list, handedness_list, mirror=False):
+def extract_two_hands_vector(hand_landmarks_list, handedness_list, pose_landmarks=None, mirror=False):
     """
-    Produces a 179-element vector matching FRONTEND/src/utils/landmarkPreprocess.js:
-    - [0..87]:   Left Hand (88 features)
-    - [88..175]: Right Hand (88 features)
+    Produces a 191-element vector matching FRONTEND/src/utils/landmarkPreprocess.js:
+    - [0..87]:    Left Hand (88 features)
+    - [88..175]:  Right Hand (88 features)
     - [176..178]: Normalized (dx, dy, dz) from Left Wrist to Right Wrist
-    If mirror=True, flips x -> 1.0 - x and swaps Left <-> Right handedness for augmentation.
+    - [179..190]: 12 Hand-to-Face/Ear/Mouth spatial vectors
     """
     left_hand = None
     right_hand = None
@@ -151,7 +163,46 @@ def extract_two_hands_vector(hand_landmarks_list, handedness_list, mirror=False)
             clamp_norm(r_wrist['z'] - l_wrist['z'])
         ]
 
-    return left_features + right_features + rel_vec
+    face_spatial = [0.0] * 12
+    if pose_landmarks and len(pose_landmarks) >= 13:
+        def px(idx):
+            return (1.0 - pose_landmarks[idx].x) if mirror else pose_landmarks[idx].x
+
+        nose_x, nose_y = px(0), pose_landmarks[0].y
+        # Swap left/right ear & shoulder indices when mirrored
+        l_ear_idx, r_ear_idx = (8, 7) if mirror else (7, 8)
+        l_sh_idx, r_sh_idx = (12, 11) if mirror else (11, 12)
+
+        l_ear_x, l_ear_y = px(l_ear_idx), pose_landmarks[l_ear_idx].y
+        r_ear_x, r_ear_y = px(r_ear_idx), pose_landmarks[r_ear_idx].y
+        mouth_x = (px(9) + px(10)) / 2.0
+        mouth_y = (pose_landmarks[9].y + pose_landmarks[10].y) / 2.0
+
+        sh_span = math.hypot(px(l_sh_idx) - px(r_sh_idx), pose_landmarks[l_sh_idx].y - pose_landmarks[r_sh_idx].y)
+        ear_span = math.hypot(l_ear_x - r_ear_x, l_ear_y - r_ear_y)
+        scale_ref = sh_span if sh_span > 0.05 else (ear_span * 2.2 or 1.0)
+
+        def norm_anchor(val):
+            return max(-1.0, min(1.0, val / scale_ref))
+
+        if left_hand:
+            lw = left_hand[0]
+            face_spatial[0] = norm_anchor(lw['x'] - mouth_x)
+            face_spatial[1] = norm_anchor(lw['y'] - mouth_y)
+            face_spatial[2] = norm_anchor(lw['x'] - l_ear_x)
+            face_spatial[3] = norm_anchor(lw['y'] - l_ear_y)
+            face_spatial[4] = norm_anchor(lw['x'] - nose_x)
+            face_spatial[5] = norm_anchor(lw['y'] - nose_y)
+        if right_hand:
+            rw = right_hand[0]
+            face_spatial[6] = norm_anchor(rw['x'] - mouth_x)
+            face_spatial[7] = norm_anchor(rw['y'] - mouth_y)
+            face_spatial[8] = norm_anchor(rw['x'] - r_ear_x)
+            face_spatial[9] = norm_anchor(rw['y'] - r_ear_y)
+            face_spatial[10] = norm_anchor(rw['x'] - nose_x)
+            face_spatial[11] = norm_anchor(rw['y'] - nose_y)
+
+    return left_features + right_features + rel_vec + face_spatial
 
 def sample_or_pad_sequence(frames, target_len=SEQUENCE_LENGTH):
     if len(frames) == 0:
@@ -231,10 +282,12 @@ def extract_wlasl_dual_hand_dataset():
 
             frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             results = hands.process(frame_rgb)
+            pose_res = pose.process(frame_rgb)
+            pose_lms = pose_res.pose_landmarks.landmark if pose_res.pose_landmarks else None
 
             if results.multi_hand_landmarks:
-                vec_orig = extract_two_hands_vector(results.multi_hand_landmarks, results.multi_handedness, mirror=False)
-                vec_mirr = extract_two_hands_vector(results.multi_hand_landmarks, results.multi_handedness, mirror=True)
+                vec_orig = extract_two_hands_vector(results.multi_hand_landmarks, results.multi_handedness, pose_lms, mirror=False)
+                vec_mirr = extract_two_hands_vector(results.multi_hand_landmarks, results.multi_handedness, pose_lms, mirror=True)
                 orig_frames.append(vec_orig)
                 mirrored_frames.append(vec_mirr)
 

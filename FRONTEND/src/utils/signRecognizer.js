@@ -1,6 +1,6 @@
 /* This class isolates the client-side AI logic using a 30-frame spatiotemporal sliding window (FIFO buffer) with Conv1D + GRU inference, WebGL warmup, cadenced throttling, and live status/landmark callbacks. */
 import * as tf from "@tensorflow/tfjs";
-import { FilesetResolver, HandLandmarker } from "@mediapipe/tasks-vision";
+import { FilesetResolver, HandLandmarker, PoseLandmarker } from "@mediapipe/tasks-vision";
 import { preprocessTwoHands } from "./landmarkPreprocess.js";
 
 export class SignRecognizer {
@@ -11,30 +11,36 @@ export class SignRecognizer {
 
         this.model = null;
         this.handLandmarker = null;
+        this.poseLandmarker = null;
         this.isPredicting = false;
         this.isInferring = false;
         this.lastVideoTime = -1;
         this.lastProcessTimestamp = 0;
         this.MIN_FRAME_INTERVAL_MS = 45; // Cap vision processing to ~22 FPS so WebRTC video stays at 60 FPS
 
-        // 26 Classes: 1 Idle class + 25 sign gestures
+        // 56 Classes: 1 Idle class + 55 conversational & sentence-building signs
         this.labels = [
             "idle",
             "hello", "goodbye", "thank_you", "sorry", "please",
             "yes", "no", "agree", "disagree", "like", "good", "bad",
             "help", "stop", "wait", "fine", "finish", "again", "see", "hear",
-            "what", "who", "why", "listen", "understand"
+            "what", "who", "why", "listen", "understand",
+            "i", "you", "we", "they", "name", "friend",
+            "want", "need", "know", "think", "learn", "work", "talk", "ask", "tell",
+            "meet", "go", "come", "give",
+            "today", "tomorrow", "later", "before", "after", "more",
+            "where", "when", "how", "can", "not"
         ];
 
         // Temporal Sequence Buffer Configuration
         this.SEQUENCE_LENGTH = 30; // 30 frames ~= 1.0–1.3s
-        this.frameBuffer = [];     // FIFO queue of [30, 88] features
+        this.frameBuffer = [];     // FIFO queue of [30, 191] features
         this.inferenceStride = 2;  // Evaluate every 2nd processed frame (~10-11 evals/sec)
         this.frameCounter = 0;
 
-        // Realistic 26-Class Confidence Thresholds & Responsive Smoothing
-        this.CONFIDENCE_FLOOR = 0.65;
-        this.STRICT_FLOOR = 0.75;
+        // Tuned 56-Class Confidence Thresholds & Responsive Smoothing
+        this.CONFIDENCE_FLOOR = 0.60;
+        this.STRICT_FLOOR = 0.70;
         this.strictClasses = new Set(["agree", "disagree", "see", "hear", "listen", "what", "why"]);
 
         this.majorityVoteQueue = []; // Rolling consensus queue (size = 3)
@@ -56,13 +62,13 @@ export class SignRecognizer {
 
         // Pre-compile WebGL shaders so the first live hand raise has zero UI freeze
         const warmupOut = tf.tidy(() => {
-            const dummy = tf.zeros([1, this.SEQUENCE_LENGTH, 179]);
+            const dummy = tf.zeros([1, this.SEQUENCE_LENGTH, 191]);
             return this.model.predict(dummy);
         });
         await warmupOut.data();
         warmupOut.dispose();
 
-        console.log("Loading MediaPipe HandLandmarker (2 Hands)...");
+        console.log("Loading MediaPipe HandLandmarker (2 Hands) + PoseLandmarker (Lite)...");
         const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm");
         this.handLandmarker = await HandLandmarker.createFromOptions(vision, {
             baseOptions: {
@@ -72,8 +78,16 @@ export class SignRecognizer {
             runningMode: "VIDEO",
             numHands: 2
         });
+        this.poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
+            baseOptions: {
+                modelAssetPath: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+                delegate: "GPU"
+            },
+            runningMode: "VIDEO",
+            numPoses: 1
+        });
 
-        console.log("AI Subsystem Ready (pre-warmed 30-frame Dual-Hand Conv1D+GRU).");
+        console.log("AI Subsystem Ready (pre-warmed 30-frame Dual-Hand + Face/Pose Conv1D+GRU).");
     }
 
     start(videoElement) {
@@ -121,13 +135,15 @@ export class SignRecognizer {
             this.frameCounter++;
 
             const results = this.handLandmarker.detectForVideo(videoElement, now);
+            const poseResults = this.poseLandmarker ? this.poseLandmarker.detectForVideo(videoElement, now) : null;
+            const poseLandmarks = poseResults?.landmarks?.[0] || null;
 
             if (results.landmarks && results.landmarks.length > 0) {
                 if (this.onLandmarks) this.onLandmarks(results.landmarks);
 
-                const features = preprocessTwoHands(results.landmarks, results.handednesses);
+                const features = preprocessTwoHands(results.landmarks, results.handednesses, poseLandmarks);
 
-                if (features && features.length === 179) {
+                if (features && features.length === 191) {
                     this.frameBuffer.push(features);
                     if (this.frameBuffer.length > this.SEQUENCE_LENGTH) {
                         this.frameBuffer.shift();
