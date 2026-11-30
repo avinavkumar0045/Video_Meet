@@ -84,12 +84,13 @@ export const preprocessLandmarks = (landmarks) => {
 };
 
 /**
- * Extracts a 179-element dual-hand feature vector:
+ * Extracts a 191-element dual-hand + face/upper-body spatial feature vector:
  * - [0..87]:   Left Hand (88 features, zero-padded if absent)
  * - [88..175]: Right Hand (88 features, zero-padded if absent)
- * - [176..178]: Relative (dx, dy, dz) from Left Wrist to Right Wrist, normalized by palm scale
+ * - [176..178]: Relative (dx, dy, dz) from Left Wrist to Right Wrist
+ * - [179..190]: 12 Hand-to-Face/Ear/Mouth spatial vectors (6 for Left Wrist, 6 for Right Wrist)
  */
-export const preprocessTwoHands = (landmarksList, handednessesList) => {
+export const preprocessTwoHands = (landmarksList, handednessesList, poseLandmarks = null) => {
     if (!landmarksList || landmarksList.length === 0) {
         return null;
     }
@@ -124,7 +125,6 @@ export const preprocessTwoHands = (landmarksList, handednessesList) => {
         const rPalm = dist3D(rightHand[0], rightHand[9]);
         const avgPalm = (lPalm + rPalm) / 2 || 1.0;
 
-        // Normalized and clamped to [-1, 1] range (assuming max span ~6 palm lengths)
         const clampNorm = (val) => Math.max(-1.0, Math.min(1.0, val / (avgPalm * 6.0)));
         relVector = [
             clampNorm(rWrist.x - lWrist.x),
@@ -133,5 +133,44 @@ export const preprocessTwoHands = (landmarksList, handednessesList) => {
         ];
     }
 
-    return [...leftFeatures, ...rightFeatures, ...relVector]; // 179 floats
+    // 12 Hand-to-Face/Ear/Mouth spatial features
+    const faceSpatial = new Array(12).fill(0);
+    if (poseLandmarks && poseLandmarks.length >= 13) {
+        const nose = poseLandmarks[0];
+        const leftEar = poseLandmarks[7];
+        const rightEar = poseLandmarks[8];
+        const mouthCenter = {
+            x: (poseLandmarks[9].x + poseLandmarks[10].x) / 2,
+            y: (poseLandmarks[9].y + poseLandmarks[10].y) / 2
+        };
+        const shoulderDx = poseLandmarks[11].x - poseLandmarks[12].x;
+        const shoulderDy = poseLandmarks[11].y - poseLandmarks[12].y;
+        const shoulderSpan = Math.sqrt(shoulderDx * shoulderDx + shoulderDy * shoulderDy);
+        const earDx = leftEar.x - rightEar.x;
+        const earDy = leftEar.y - rightEar.y;
+        const scaleRef = shoulderSpan > 0.05 ? shoulderSpan : (Math.sqrt(earDx * earDx + earDy * earDy) * 2.2 || 1.0);
+
+        const normAnchor = (val) => Math.max(-1.0, Math.min(1.0, val / scaleRef));
+
+        if (leftHand) {
+            const lw = leftHand[0];
+            faceSpatial[0] = normAnchor(lw.x - mouthCenter.x);
+            faceSpatial[1] = normAnchor(lw.y - mouthCenter.y);
+            faceSpatial[2] = normAnchor(lw.x - leftEar.x);
+            faceSpatial[3] = normAnchor(lw.y - leftEar.y);
+            faceSpatial[4] = normAnchor(lw.x - nose.x);
+            faceSpatial[5] = normAnchor(lw.y - nose.y);
+        }
+        if (rightHand) {
+            const rw = rightHand[0];
+            faceSpatial[6] = normAnchor(rw.x - mouthCenter.x);
+            faceSpatial[7] = normAnchor(rw.y - mouthCenter.y);
+            faceSpatial[8] = normAnchor(rw.x - rightEar.x);
+            faceSpatial[9] = normAnchor(rw.y - rightEar.y);
+            faceSpatial[10] = normAnchor(rw.x - nose.x);
+            faceSpatial[11] = normAnchor(rw.y - nose.y);
+        }
+    }
+
+    return [...leftFeatures, ...rightFeatures, ...relVector, ...faceSpatial]; // 191 floats
 };

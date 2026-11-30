@@ -366,8 +366,28 @@ Auditing the WLASL dataset with `max_num_hands=2` revealed that many target sign
 
 ### 3. Bimanual Conv1D + GRU & Dual-Skeleton Rendering
 * Upgraded `train_model.js` to accept `[30, 179]` sequences (`Conv1D(96)` $\to$ `MaxPool` $\to$ `Conv1D(64)` $\to$ `GRU(64)` $\to$ `Dense(64)` $\to$ `Softmax(26)`).
-* Added **Best-Epoch Model Checkpointing** in `train_model.js`: after every epoch that achieves a new highest `val_accuracy`, the weights, `model.json`, `labels.json`, and `checkpoint_meta.json` are immediately saved to both `ML_PIPELINE/best_model_checkpoint/` (safety backup) and `FRONTEND/public/model/`.
+* Added **Best-Epoch Model Checkpointing** in `train_model.js` and `train_model.py` (Option A Python TensorFlow/Keras + `tensorflowjs` exporter for fast M2 training): after every epoch that achieves a new highest `val_accuracy`, the weights, `model.json`, `labels.json`, and `checkpoint_meta.json` are immediately saved to both `ML_PIPELINE/best_model_checkpoint/` (safety backup) and `FRONTEND/public/model/`.
 * Updated `signRecognizer.js` (`numHands: 2`) and `videoMeet.jsx` (`drawHandSkeleton`) to track and render both hands simultaneously (blue `#4F7CFF` and purple `#7C5CFF` bone overlays with green `#35E878` joints).
+
+---
+
+## 6.4. Face / Ear / Mouth Spatial Anchors (`PoseLandmarker` Lite — 191 Features) (2026-11-30)
+
+To disambiguate signs that share identical hand shapes but differ by **where** they are performed relative to the face (e.g., `thank_you` at the mouth vs. `hear` at the ear vs. `hello` near the forehead vs. `goodbye` in open space), we added **12 scale-invariant Hand-to-Face spatial features** (`179 → 191` features/frame):
+
+* **MediaPipe Pose (Lite):** Extracts 7 upper-body/head landmarks (`nose`, `left_ear`, `right_ear`, `mouth_left`, `mouth_right`, `left_shoulder`, `right_shoulder`) in `extract_dataset.py` and `signRecognizer.js` (`PoseLandmarker` Lite).
+* **12 Spatial Vectors (`179..190`):** Normalized `(dx, dy)` from Left Wrist and Right Wrist to **Mouth Center**, **Nearest Ear**, and **Nose**, scaled by shoulder/ear span.
+
+---
+
+## 6.5. 56-Class Sentence-Level Expansion & Live Sentence Builder (2026-11-30)
+
+* **Vocabulary Expanded to 56 Classes (`idle` + 55 signs):** Added 30 core sentence-building words from WLASL:
+  * **Pronouns & People:** `i`, `you`, `we`, `they`, `name`, `friend`
+  * **Core Verbs:** `want`, `need`, `know`, `think`, `learn`, `work`, `talk`, `ask`, `tell`, `meet`, `go`, `come`, `give`
+  * **Time & Connectors:** `today`, `tomorrow`, `later`, `before`, `after`, `more`
+  * **Questions & Modifiers:** `where`, `when`, `how`, `can`, `not`
+* **Live Sentence Builder UI (`videoMeet.jsx`):** Added a rolling `.sentenceBar` overlay that strings consecutive recognized signs into readable phrases (e.g., `I • NEED • HELP • PLEASE`) and auto-clears after a 6-second pause.
 
 ---
 

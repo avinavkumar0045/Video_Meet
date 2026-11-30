@@ -305,6 +305,28 @@
     box-shadow: 0 0 10px var(--brand-green);
 }
 
+.sentenceBar {
+    position: absolute;
+    bottom: 48px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(13, 20, 33, 0.86);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(79, 124, 255, 0.45);
+    color: var(--text-primary);
+    padding: 8px 16px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    white-space: nowrap;
+    max-width: 90%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    z-index: 6;
+    pointer-events: none;
+}
+
 /* AI Overlay */
 .aiOverlay {
     position: absolute;

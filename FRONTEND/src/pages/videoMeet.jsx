@@ -68,6 +68,7 @@ export default function VideoMeetComponent() {
     let [aiLoading, setAiLoading] = useState(false);
     let [aiStatus, setAiStatus] = useState({ state: "off", bufferProgress: 0 });
     let [detectedGesture, setDetectedGesture] = useState("");
+    let [sentenceWords, setSentenceWords] = useState([]);
     const recognizerRef = useRef(null);
     const skeletonCanvasRef = useRef(null);
 
@@ -510,10 +511,17 @@ export default function VideoMeetComponent() {
                 if (!recognizerRef.current) {
                     recognizerRef.current = new SignRecognizer(
                         (gesture) => {
+                            const formatted = gesture.replace("_", " ").toUpperCase();
                             setDetectedGesture(gesture);
                             if (window.gestureTimeout) clearTimeout(window.gestureTimeout);
                             window.gestureTimeout = setTimeout(() => setDetectedGesture(""), 3000);
-                            socketRef.current.emit("chat-message", `[AI Sign]: ${gesture.toUpperCase()}`, username);
+
+                            // Append to live Sentence Builder (auto-clears after 6s pause)
+                            setSentenceWords(prev => [...prev.slice(-7), formatted]);
+                            if (window.sentenceTimeout) clearTimeout(window.sentenceTimeout);
+                            window.sentenceTimeout = setTimeout(() => setSentenceWords([]), 6000);
+
+                            socketRef.current.emit("chat-message", `[AI Sign]: ${formatted}`, username);
                         },
                         {
                             onStatusChange: (status) => setAiStatus(status),
@@ -690,6 +698,11 @@ export default function VideoMeetComponent() {
                                 </div>
                             )}
                             <div className={styles.nameOverlay}>{username} (You)</div>
+                            {sentenceWords.length > 0 && (
+                                <div className={styles.sentenceBar}>
+                                    {sentenceWords.join(" • ")}
+                                </div>
+                            )}
                             {detectedGesture && <div className={styles.aiOverlay}>{detectedGesture.replace("_", " ").toUpperCase()}</div>}
                             {!video && <div className={styles.cameraOffOverlay}><VideocamOffRoundedIcon /></div>}
                         </div>
