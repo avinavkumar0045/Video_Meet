@@ -2,7 +2,7 @@
 
 > **Type:** Full-Stack Video Meeting Platform + Browser-Side AI Sign Language Recognition  
 > **Stack:** React · Vite · Material UI · WebRTC · Socket.IO · Node.js · Express · MongoDB · MediaPipe · TensorFlow.js  
-> **Last Updated:** 2026-09-24
+> **Last Updated:** 2026-12-20
 
 ---
 
@@ -388,6 +388,8 @@ To disambiguate signs that share identical hand shapes but differ by **where** t
   * **Time & Connectors:** `today`, `tomorrow`, `later`, `before`, `after`, `more`
   * **Questions & Modifiers:** `where`, `when`, `how`, `can`, `not`
 * **Live Sentence Builder UI (`videoMeet.jsx`):** Added a rolling `.sentenceBar` overlay that strings consecutive recognized signs into readable phrases (e.g., `I • NEED • HELP • PLEASE`) and auto-clears after a 6-second pause.
+* **Deployed 56-Class Checkpoint (`FRONTEND/public/model/checkpoint_meta.json`):** Best Epoch `58` — **`98.14%` validation accuracy**, **`98.69%` training accuracy**, `0.1139` validation loss (`model.weights.bin`: 430 KB).
+* **Presentation & Handoff Docs:** Created light-theme 4-slide `Mann_Ki_Baat_Presentation.pptx` (mute-people social inclusion + ASL focus), `PROJECT_REPORT.md`, and Codex handoff guide `PROJECT.md`.
 
 ---
 
