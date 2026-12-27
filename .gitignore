@@ -22,3 +22,9 @@ ML_PIPELINE/dataset_cache/
 ML_PIPELINE/raw_videos/
 ML_PIPELINE/gesture_dataset.json
 ML_PIPELINE/best_model_checkpoint/
+ML_PIPELINE/__pycache__/
+ML_PIPELINE/*.py[cod]
+*.log
+
+# Rebuilt from the lockfile-pinned MediaPipe package.
+FRONTEND/public/vision/

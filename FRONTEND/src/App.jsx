@@ -2,8 +2,9 @@ import {Route , BrowserRouter as Router , Routes}from 'react-router-dom';
 import LandingPage from './pages/landing';
 import Authentication from './pages/authentication';
 import "./App.css"
-import { AuthProvider } from './contexts/AuthContext';
-import VideoMeetCompponent from './pages/videomeet';
+import { AuthProvider } from './contexts/AuthProvider.jsx';
+import RequireAuth from './utils/RequireAuth.jsx';
+import VideoMeetCompponent from './pages/videoMeet.jsx';
 import HomeComponent from './pages/home.jsx';
 import History from './pages/history.jsx';
 /* Added: Imported Material UI Theme tools to enforce global dark mode */
@@ -27,8 +28,8 @@ function App() {
             <Routes>
               <Route path="/" element={<LandingPage/>} />     
               <Route path="/auth" element={<Authentication/>}/>
-              <Route path="/home" element={<HomeComponent/>} />
-              <Route path="/history" element={<History/>} />
+              <Route path="/home" element={<RequireAuth><HomeComponent/></RequireAuth>} />
+              <Route path="/history" element={<RequireAuth><History/></RequireAuth>} />
               <Route path="/:url" element={<VideoMeetCompponent/>} /> 
             </Routes>
           </AuthProvider>

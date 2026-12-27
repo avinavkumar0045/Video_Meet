@@ -1,14 +1,16 @@
 import os
 import json
 import math
-import cv2
-import mediapipe as mp
+
+from dataset_splits import (
+    DATASET_PATH, PIPELINE_DIR, SPLITS, SPLIT_SEED, assign_signer_splits, summarize_partition,
+)
 
 # Base paths
-DATASET_BASE = "ML_PIPELINE/dataset_cache/datasets/risangbaskoro/wlasl-processed/versions/5"
+DATASET_BASE = PIPELINE_DIR / "dataset_cache/datasets/risangbaskoro/wlasl-processed/versions/5"
 JSON_PATH = os.path.join(DATASET_BASE, "WLASL_v0.3.json")
 VIDEOS_DIR = os.path.join(DATASET_BASE, "videos")
-OUTPUT_FILE = "ML_PIPELINE/gesture_dataset.json"
+OUTPUT_FILE = DATASET_PATH
 
 # Sequence parameters (30 frames ~= 1.0-1.2s)
 SEQUENCE_LENGTH = 30
@@ -30,22 +32,6 @@ TARGET_GESTURES = [
 IDLE_SOURCE_WORDS = [
     "chair", "table", "computer", "walk", "clothes", "now", "candy", "book", "drink"
 ]
-
-# Initialize MediaPipe Hands (DUAL-HAND) + Pose (Lite) for Face/Ear/Mouth anchors
-mp_hands = mp.solutions.hands
-hands = mp_hands.Hands(
-    static_image_mode=False,
-    max_num_hands=2,
-    min_detection_confidence=0.5,
-    min_tracking_confidence=0.5
-)
-mp_pose = mp.solutions.pose
-pose = mp_pose.Pose(
-    static_image_mode=False,
-    model_complexity=0,
-    min_detection_confidence=0.5,
-    min_tracking_confidence=0.5
-)
 
 def dist3d(p1, p2):
     return math.sqrt((p1['x'] - p2['x'])**2 + (p1['y'] - p2['y'])**2 + (p1['z'] - p2['z'])**2)
@@ -214,70 +200,88 @@ def sample_or_pad_sequence(frames, target_len=SEQUENCE_LENGTH):
         padded.append(frames[-1])
     return padded
 
-def build_sequences_from_frames(frames, label):
-    seqs = []
-    n = len(frames)
-    if n < 8:
-        return seqs
-    if n <= SEQUENCE_LENGTH:
-        seqs.append({"label": label, "sequence": sample_or_pad_sequence(frames, SEQUENCE_LENGTH)})
+def build_sequences_from_frames(frames, clip, augmentation):
+    if len(frames) < 8:
+        return []
+    if len(frames) <= SEQUENCE_LENGTH:
+        starts = [0]
     else:
-        # Adaptive stride: shorter clips use tighter stride so minority classes stay balanced
-        stride = 3 if n <= 45 else 6
-        for start_idx in range(0, n - SEQUENCE_LENGTH + 1, stride):
-            seqs.append({
-                "label": label,
-                "sequence": frames[start_idx : start_idx + SEQUENCE_LENGTH]
-            })
-    return seqs
+        # Overlapping windows and mirrored samples are reserved for training.
+        stride = (3 if len(frames) <= 45 else 6) if clip["split"] == "train" else SEQUENCE_LENGTH
+        starts = range(0, len(frames) - SEQUENCE_LENGTH + 1, stride)
 
-def extract_wlasl_dual_hand_dataset():
-    if not os.path.exists(JSON_PATH):
-        print(f"Error: Could not find WLASL json metadata at {JSON_PATH}")
-        return
+    return [
+        {
+            **clip,
+            "augmentation": augmentation,
+            "window_start": start,
+            "sequence": sample_or_pad_sequence(frames[start:start + SEQUENCE_LENGTH]),
+        }
+        for start in starts
+    ]
 
-    print("Loading WLASL metadata...")
-    with open(JSON_PATH, "r") as f:
-        wlasl_data = json.load(f)
 
+def collect_source_clips(wlasl_data):
+    """Collect available clips and preserve their original benchmark metadata."""
     target_set = set(TARGET_GESTURES)
     idle_set = set(IDLE_SOURCE_WORDS)
+    clips = {}
 
-    video_map = {}
     for entry in wlasl_data:
         gloss = entry["gloss"].lower()
-        if gloss in target_set:
-            for instance in entry["instances"]:
-                video_map[instance["video_id"]] = (gloss, instance.get("frame_start", 1), instance.get("frame_end", -1))
-        elif gloss in idle_set:
-            # Sample up to 6 clips per idle word so idle class is well-represented (~35-45 sequences)
-            for instance in entry["instances"][:6]:
-                video_map[instance["video_id"]] = ("idle", instance.get("frame_start", 1), instance.get("frame_end", -1))
-
-    print(f"Extracting DUAL-HAND 30-frame sequences (179 features/frame + mirror aug) across {len(video_map)} clips...")
-
-    dataset = []
-    processed_count = 0
-
-    for video_id, (label, f_start, f_end) in video_map.items():
-        video_path = os.path.join(VIDEOS_DIR, f"{video_id}.mp4")
-        if not os.path.exists(video_path):
+        if gloss not in target_set and gloss not in idle_set:
             continue
+        is_idle = gloss in idle_set
+        instances = entry["instances"][:6] if is_idle else entry["instances"]
+        for instance in instances:
+            video_id = instance["video_id"]
+            if not os.path.isfile(os.path.join(VIDEOS_DIR, f"{video_id}.mp4")):
+                continue
+            if instance.get("signer_id") is None:
+                continue
+            clip = {
+                "video_id": video_id,
+                "signer_id": instance["signer_id"],
+                "wlasl_split": instance["split"],
+                "source_gloss": gloss,
+                "label": "idle" if is_idle else gloss.replace(" ", "_"),
+                "frame_start": instance.get("frame_start", 1),
+                "frame_end": instance.get("frame_end", -1),
+            }
+            if video_id in clips and clips[video_id] != clip:
+                raise ValueError(f"Conflicting WLASL metadata for video {video_id}.")
+            clips[video_id] = clip
 
-        cap = cv2.VideoCapture(video_path)
-        frame_idx = 0
-        orig_frames = []
-        mirrored_frames = []
+    assignments = assign_signer_splits(list(clips.values()))
+    return [
+        {**clip, "split": assignments[clip["signer_id"]]}
+        for clip in clips.values()
+    ]
 
+
+def extract_clip_sequences(clip, hands, pose):
+    import cv2
+
+    video_path = os.path.join(VIDEOS_DIR, f"{clip['video_id']}.mp4")
+    # Independent tracker state prevents information carrying across source clips.
+    hands.reset()
+    pose.reset()
+    cap = cv2.VideoCapture(video_path)
+    frame_idx = 0
+    original_frames = []
+    mirrored_frames = []
+    augment = clip["split"] == "train"
+
+    try:
         while cap.isOpened():
             ret, frame = cap.read()
             if not ret:
                 break
 
             frame_idx += 1
-            if f_start > 1 and frame_idx < f_start:
+            if frame_idx < clip["frame_start"]:
                 continue
-            if f_end > 0 and frame_idx > f_end:
+            if clip["frame_end"] > 0 and frame_idx > clip["frame_end"]:
                 break
 
             frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
@@ -286,27 +290,70 @@ def extract_wlasl_dual_hand_dataset():
             pose_lms = pose_res.pose_landmarks.landmark if pose_res.pose_landmarks else None
 
             if results.multi_hand_landmarks:
-                vec_orig = extract_two_hands_vector(results.multi_hand_landmarks, results.multi_handedness, pose_lms, mirror=False)
-                vec_mirr = extract_two_hands_vector(results.multi_hand_landmarks, results.multi_handedness, pose_lms, mirror=True)
-                orig_frames.append(vec_orig)
-                mirrored_frames.append(vec_mirr)
-
+                original_frames.append(extract_two_hands_vector(
+                    results.multi_hand_landmarks, results.multi_handedness, pose_lms,
+                ))
+                if augment:
+                    mirrored_frames.append(extract_two_hands_vector(
+                        results.multi_hand_landmarks, results.multi_handedness, pose_lms, mirror=True,
+                    ))
+    finally:
         cap.release()
-        processed_count += 1
-        std_label = label.replace(" ", "_")
 
-        dataset.extend(build_sequences_from_frames(orig_frames, std_label))
-        dataset.extend(build_sequences_from_frames(mirrored_frames, std_label))
+    return (
+        build_sequences_from_frames(original_frames, clip, "original")
+        + build_sequences_from_frames(mirrored_frames, clip, "mirror")
+    )
 
-        if processed_count % 30 == 0 or processed_count == len(video_map):
-            print(f"Progress: [{processed_count}/{len(video_map)} videos] -> Extracted {len(dataset)} dual-hand (30, 179) sequences...")
 
-    print(f"\nExtraction Finished! Total dual-hand (30, 179) sequences extracted: {len(dataset)}")
+def extract_wlasl_dual_hand_dataset():
+    import mediapipe as mp
 
-    with open(OUTPUT_FILE, "w") as f:
-        json.dump(dataset, f)
+    with open(JSON_PATH, encoding="utf-8") as f:
+        clips = collect_source_clips(json.load(f))
 
-    print(f"Dual-hand spatiotemporal dataset saved to: {OUTPUT_FILE}")
+    print(f"Extracting 30 x 191 sequences from {len(clips)} signer-partitioned clips...", flush=True)
+    dataset = []
+    skipped_videos = []
+    with mp.solutions.hands.Hands(
+        static_image_mode=False, max_num_hands=2,
+        min_detection_confidence=0.5, min_tracking_confidence=0.5,
+    ) as hands, mp.solutions.pose.Pose(
+        static_image_mode=False, model_complexity=0,
+        min_detection_confidence=0.5, min_tracking_confidence=0.5,
+    ) as pose:
+        for index, clip in enumerate(clips, 1):
+            sequences = extract_clip_sequences(clip, hands, pose)
+            dataset.extend(sequences)
+            if not sequences:
+                skipped_videos.append(clip["video_id"])
+            if index % 30 == 0 or index == len(clips):
+                print(f"Progress: {index}/{len(clips)} clips, {len(dataset)} sequences", flush=True)
+
+    labels = ["idle"] + [label.replace(" ", "_") for label in TARGET_GESTURES]
+    manifest = {
+        "seed": SPLIT_SEED,
+        "method": "signer_disjoint",
+        "sourceClips": clips,
+        "skippedVideos": skipped_videos,
+        "partitions": {
+            split: summarize_partition([row for row in dataset if row["split"] == split], labels)
+            for split in SPLITS
+        },
+    }
+    OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temporary_file = OUTPUT_FILE.with_suffix(".json.tmp")
+    with temporary_file.open("w", encoding="utf-8") as f:
+        json.dump(dataset, f, separators=(",", ":"))
+    temporary_file.replace(OUTPUT_FILE)
+    with (OUTPUT_FILE.parent / "split_manifest.json").open("w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=2)
+
+    for split, summary in manifest["partitions"].items():
+        print(f"{split}: {summary['sequences']} sequences, {summary['videos']} videos, "
+              f"{summary['signers']} signers; missing classes: {summary['missingClasses']}")
+    print(f"Signer-independent dataset saved to {OUTPUT_FILE}")
+
 
 if __name__ == "__main__":
     extract_wlasl_dual_hand_dataset()
