@@ -1,0 +1,18 @@
+{
+  "releaseId": "75367759b11c6de9",
+  "artifacts": {
+    "model.json": "d35199fb60f3e3e3df5bb7c237976dcbeff03a11285a5ea6245b1d5df1897e90",
+    "model.weights.bin": "3f618a7c21dcaeac4131000ee621e206199b2ffb79f895fbdbfecd6ad79bb898",
+    "labels.json": "f6af8756f896cde794a7830b086d71771bbee384e7f9c2108efc6ad5801cc6af",
+    "checkpoint_meta.json": "b5fcecfa0086c9f8c74d0bf6cc788a5ab1d53cfc95c6cbe73705c11174d0791a"
+  },
+  "checkpoint": {
+    "directory": "ML_PIPELINE/best_model_checkpoint/signer_independent/diverse_training",
+    "artifacts": {
+      "best_weights.json": "2e11cebdb49d9ae60b23993e4837634575facd69c2197e8d25f8ca5f48261eab",
+      "labels.json": "f6af8756f896cde794a7830b086d71771bbee384e7f9c2108efc6ad5801cc6af",
+      "checkpoint_meta.json": "9ec9f94c0cc85461ce4a0e92e1218b2a82a75e67dbaf8caf673e81785fa8aa89",
+      "evaluation_report.json": "4a0936b4e76413f66b099e0c9b7f5244cc12480b6d2946ae640afb8bae2e0207"
+    }
+  }
+}

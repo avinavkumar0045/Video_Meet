@@ -1,0 +1,14 @@
+{
+  "name": "mann-ki-baat",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "24.16.0", "npm": "11.13.0" },
+  "packageManager": "npm@11.13.0",
+  "scripts": {
+    "setup": "npm ci --prefix BACKEND --include=dev && npm ci --prefix FRONTEND --include=dev",
+    "build": "node scripts/verify-model-release.mjs && npm run build --prefix FRONTEND && node scripts/verify-model-release.mjs --dist",
+    "start": "node scripts/verify-model-release.mjs --dist && npm start --prefix BACKEND",
+    "verify:model": "node scripts/verify-model-release.mjs",
+    "test": "npm test --prefix BACKEND && node --test FRONTEND/tests/*.test.js scripts/*.test.mjs"
+  }
+}

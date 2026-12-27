@@ -1,0 +1,11 @@
+Recommendations 8 and 9 verification
+
+Recommendation 8 adds a bounded local history of 100 recognized signs, timestamps, a clear-history action, a collapsible caption panel, an immediate control for posting new recognized signs to meeting chat, accessible names on meeting controls and inputs, visible keyboard focus and polite recognition-status announcements. Local history continues while posting is disabled. Clearing local history does not delete messages already shared with the meeting. Captions are experimental isolated-sign estimates; this change does not improve model accuracy or provide continuous ASL translation.
+
+Verification found and corrected a stale callback setting that prevented the caption checkbox from taking effect while recognition was running, a mislabeled chat input, and caption guidance positioned over chat controls. Recognition callbacks also reject results from an obsolete recognizer generation. Manual assistive-technology evaluation and camera-based caption checks remain pending; passing lint or a production build is not an accessibility certification.
+
+Recommendation 9 adds GitHub Actions jobs for backend/frontend/release tests, model export tests, frontend lint, a production build and artifact checks, plus Python unit tests. Dependency updates are configured weekly for the frontend and backend. Python bytecode/cache files are ignored. Video-extraction dependencies load only when extraction is invoked, allowing the dataset lineage and balancing unit tests to run with NumPy alone. This does not test actual extraction or model training in CI. The production build downloads hash-pinned detector assets when they are not cached and requires network availability.
+
+Local verification completed: 6 backend tests, 24 frontend/release tests, 3 export tests and 13 Python tests passed; frontend lint, production build, selected model/checkpoint verification and whitespace checks passed. GitHub-hosted workflow execution is unverified until these working-tree changes are committed and pushed to a repository with Actions enabled. Existing changes have not been committed or published by the assistant.
+
+Recommendation 10 is on hold at the user's request. Peer-to-peer transport and its existing room limit remain in place. Dataset downloading is managed in the user's Terminal.

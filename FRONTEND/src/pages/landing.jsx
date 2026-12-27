@@ -1,9 +1,22 @@
-import React from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import styles from '../styles/landing.module.css';
 
 export default function LandingPage() {
     const router = useNavigate();
+    const [showGuestJoin, setShowGuestJoin] = useState(false);
+    const [meetingCode, setMeetingCode] = useState("");
+    const [error, setError] = useState("");
+
+    const joinGuest = event => {
+        event.preventDefault();
+        const code = meetingCode.trim();
+        if (!/^[A-Za-z0-9_-]{22}$/.test(code)) {
+            setError("Enter the complete meeting invitation code.");
+            return;
+        }
+        router(`/${code}`);
+    };
 
     return (
         <div className={styles.container}>
@@ -44,10 +57,19 @@ export default function LandingPage() {
                     <button className="btn-primary" onClick={() => router("/auth")}>
                         Get Started →
                     </button>
-                    <button className="btn-secondary" onClick={() => router("/asdw2s")}>
+                    <button className="btn-secondary" onClick={() => setShowGuestJoin(true)}>
                         Join as Guest
                     </button>
                 </div>
+                {showGuestJoin && (
+                    <form onSubmit={joinGuest}>
+                        <input aria-label="Meeting invitation code" placeholder="Meeting invitation code"
+                            value={meetingCode} onChange={event => setMeetingCode(event.target.value)}
+                            required autoFocus />
+                        <button className="btn-secondary" type="submit">Join</button>
+                        {error && <p role="alert">{error}</p>}
+                    </form>
+                )}
             </main>
         </div>
     );

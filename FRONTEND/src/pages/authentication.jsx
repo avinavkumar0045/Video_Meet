@@ -12,6 +12,7 @@ export default function Authentication() {
     const [error, setError] = useState("");
     const [message, setMessage] = useState("");
     const [showPassword, setShowPassword] = useState(false);
+    const [authPending, setAuthPending] = useState(false);
     
     // 0 = login, 1 = register
     const [formState, setFormState] = useState(0);
@@ -21,6 +22,9 @@ export default function Authentication() {
     const router = useNavigate();
 
     const handleAuth = async () => {
+        if (authPending) return;
+        setAuthPending(true);
+        setError("");
         try {
             if (formState === 0) {
                 await handleLogin(username, password);
@@ -35,7 +39,6 @@ export default function Authentication() {
                 setPassword("");
             }
         } catch (err) {
-            console.log("Auth error:", err);
             let errMsg;
             if (err.response && err.response.data && err.response.data.message) {
                 errMsg = err.response.data.message;
@@ -45,6 +48,8 @@ export default function Authentication() {
                 errMsg = "Something went wrong. Please try again.";
             }
             setError(errMsg);
+        } finally {
+            setAuthPending(false);
         }
     };
 
@@ -115,7 +120,7 @@ export default function Authentication() {
 
                     {error && <p className={styles.error}>{error}</p>}
 
-                    <button className={`btn-primary ${styles.submitBtn}`} onClick={handleAuth}>
+                    <button className={`btn-primary ${styles.submitBtn}`} onClick={handleAuth} disabled={authPending}>
                         {formState === 0 ? "Sign In" : "Register"}
                     </button>
 

@@ -1,5 +1,8 @@
 /* This utility normalizes MediaPipe hand landmarks (single or dual hand) and computes geometric features (joint angles + inter-fingertip distances + inter-hand wrist vector). */
 
+export const FEATURE_COUNT = 191;
+export const PREPROCESSING_VERSION = "dual-hand-pose-191-v1";
+
 function dist3D(p1, p2) {
     const dx = p1.x - p2.x;
     const dy = p1.y - p2.y;

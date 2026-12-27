@@ -15,7 +15,7 @@ A full-stack, AI-powered premium video meeting application built with React, Nod
 
 ## Features
 
-- **AI Sign Language Translation (New!):** Fully local, privacy-first AI pipeline that tracks 21 hand landmarks using MediaPipe, processes them through a custom TensorFlow.js neural network, and translates sign language into text broadcasts in real-time. Includes temporal smoothing (debouncing) for high accuracy.
+- **ASL sign recognition:** Local hand/pose tracking and a TensorFlow.js temporal classifier recognize 55 signs plus idle, with confidence gating and text broadcasts. This is experimental isolated-sign recognition, not sentence translation; the selected model scored 51.56% video accuracy on unseen test signers.
 - **Premium SaaS UI/UX (New!):** Completely overhauled design system featuring a deep navy palette, frosted glassmorphism cards, glowing gradients, smooth animations, and crisp Inter typography.
 - **Dynamic Meeting Layout:** Auto-adjusting CSS Grid that flawlessly wraps video tiles and features a sleek right-side chat panel.
 - **Instant Meeting Generation:** One-click automatic meeting code creation and joining.
@@ -64,8 +64,8 @@ Meeting/
 ## Getting Started
 
 ### Prerequisites
-- Node.js 18 or newer
-- npm
+- Node.js 24.16.0 (`.nvmrc`)
+- npm 11.13.0
 - MongoDB Atlas account or a local MongoDB instance
 - Modern browser with camera, microphone, and WebRTC support
 
@@ -77,11 +77,8 @@ Clone the repository and install dependencies for both applications.
 git clone <your-repository-url>
 cd Meeting
 
-cd BACKEND
-npm install
-
-cd ../FRONTEND
-npm install
+nvm use
+npm run setup
 ```
 
 ### Environment Variables
@@ -91,7 +88,8 @@ Create `BACKEND/.env`:
 ```env
 PORT=8000
 MONGODB_URI=mongodb+srv://<username>:<password>@<cluster-url>/<database-name>
-CLIENT_URL=http://localhost:5173
+CLIENT_URL=http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000
+NODE_ENV=development
 ```
 
 ## Running Locally
@@ -111,17 +109,10 @@ npm run dev
 ```
 
 ## AI Pipeline Details
-The AI feature is designed for maximum privacy and zero latency. No video frames are ever sent to a server.
-1. The local camera feed is passed to **MediaPipe** (WASM) running in the browser.
-2. 21 3D hand coordinates are extracted.
-3. Coordinates are mathematically normalized relative to the wrist to ensure scale and position invariance.
-4. The **TensorFlow.js** Sequential Neural Network classifies the gesture.
-5. If the same gesture is held confidently for 5 consecutive frames, it is broadcast to the meeting via **Socket.IO**.
+AI code loads when enabled and processes the local camera in a browser worker where supported, with a main-thread/CPU fallback. The model uses two-hand and pose-relative features over 30 samples at 25 Hz. Confident predictions use a two-of-three vote and duplicate cooldown before Socket.IO text delivery. Recognition does not add video uploads; ordinary meeting video still travels through WebRTC. Read [AI performance diagnostics](FRONTEND/AI_PERFORMANCE.md) and the [training/scaling plan](ML_PIPELINE/TRAINING_AND_SCALING_PLAN.md) for limitations and evaluation.
 
 ## Deployment Notes
-- Deploy the backend to a Node.js hosting platform such as Render, Railway, Fly.io, or a VPS (NOT Vercel Serverless due to WebSockets).
-- Deploy the frontend to Vercel, Netlify, or any static hosting provider.
-- Configure frontend API and Socket URL paths in the production code to point to the deployed backend.
+Run `npm run build` then `npm start` from the repository root to serve the built frontend, API and Socket.IO through Express. Production uses one persistent HTTPS service and same-origin URLs. `render.yaml` defines the build/start/readiness configuration; [DEPLOYMENT.md](DEPLOYMENT.md) covers secrets, asset verification, proxy settings and rollout checks. No public deployment is implied by this configuration.
 
 ## Author
 Developed by Avinav Kumar.

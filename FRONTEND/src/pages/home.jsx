@@ -1,32 +1,47 @@
 import React, { useContext, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AuthContext } from '../contexts/AuthContext';
-import withAuth from '../utils/withAuth';
 import styles from '../styles/home.module.css';
 import { Video, Hash, Bell, LogOut, History } from 'lucide-react';
 
-function HomeComponent() {
+export default function HomeComponent() {
     let navigate = useNavigate();
     const [meetingCode, setMeetingCode] = useState(""); 
     const [showJoinInput, setShowJoinInput] = useState(false);
     
-    const { addToUserHistory } = useContext(AuthContext);
+    const { createMeeting, handleLogout } = useContext(AuthContext);
+    const [error, setError] = useState("");
+    const [creating, setCreating] = useState(false);
 
-    const handleJoinVideoCall = async () => {
-        if (!meetingCode.trim()) return;
-        await addToUserHistory(meetingCode);
-        navigate(`/${meetingCode}`);
+    const handleJoinVideoCall = () => {
+        const code = meetingCode.trim();
+        if (!/^[A-Za-z0-9_-]{22}$/.test(code)) {
+            setError("Enter the complete meeting invitation code.");
+            return;
+        }
+        navigate(`/${code}`);
     };
 
     const handleCreateVideoCall = async () => {
-        const newCode = Math.random().toString(36).substring(2, 7);
-        await addToUserHistory(newCode);
-        navigate(`/${newCode}`);
+        if (creating) return;
+        setCreating(true);
+        setError("");
+        try {
+            const code = await createMeeting();
+            navigate(`/${code}`);
+        } catch (error) {
+            setError(error.response?.data?.message || "Could not create a meeting. Please try again.");
+        } finally {
+            setCreating(false);
+        }
     };
 
-    const handleLogout = () => {
-        localStorage.removeItem("token");
-        navigate("/auth");
+    const logout = async () => {
+        try {
+            await handleLogout();
+        } catch {
+            setError("Could not sign out. Please try again.");
+        }
     };
 
     return (
@@ -45,7 +60,7 @@ function HomeComponent() {
                     <button className={styles.iconBtn} title="Notifications">
                         <Bell size={22} />
                     </button>
-                    <button className={styles.iconBtn} onClick={handleLogout} title="Logout">
+                    <button className={styles.iconBtn} onClick={logout} title="Logout">
                         <LogOut size={22} />
                     </button>
                     <button className={styles.avatar} onClick={() => navigate("/profile")}>
@@ -61,13 +76,14 @@ function HomeComponent() {
                     <p className={styles.subtitle}>Ready to connect? Start a meeting or join with a code.</p>
                 </div>
 
+                {error && <p role="alert">{error}</p>}
                 <div className={styles.actionCards}>
                     <div className={`${styles.card} ${styles.startCard}`} onClick={handleCreateVideoCall}>
                         <div className={styles.startIcon}>
                             <Video size={24} />
                         </div>
                         <div>
-                            <h3 className={styles.cardTitle}>Start a Meeting</h3>
+                            <h3 className={styles.cardTitle}>{creating ? "Creating meeting…" : "Start a Meeting"}</h3>
                             <p className={styles.cardDesc}>Create a new meeting instantly</p>
                         </div>
                     </div>
@@ -86,7 +102,7 @@ function HomeComponent() {
                                 <input 
                                     type="text" 
                                     className={styles.joinInput} 
-                                    placeholder="e.g. 7f3k9"
+                                    placeholder="Meeting invitation code"
                                     value={meetingCode}
                                     onChange={(e) => setMeetingCode(e.target.value)}
                                     onKeyDown={(e) => e.key === 'Enter' && handleJoinVideoCall()}
@@ -103,5 +119,3 @@ function HomeComponent() {
         </div>
     );
 }
-
-export default withAuth(HomeComponent);

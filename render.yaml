@@ -1,0 +1,18 @@
+# One persistent Node service. Review DEPLOYMENT.md before creating it.
+services:
+  - type: web
+    name: mann-ki-baat
+    runtime: node
+    numInstances: 1
+    buildCommand: npm run setup && npm run build
+    startCommand: npm start
+    healthCheckPath: /readyz
+    envVars:
+      - key: NODE_VERSION
+        value: 24.16.0
+      - key: NODE_ENV
+        value: production
+      - key: MONGODB_URI
+        sync: false
+      - key: TRUST_PROXY_HOPS
+        value: 1
